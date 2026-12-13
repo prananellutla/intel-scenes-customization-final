@@ -1,180 +1,221 @@
-"""Custom PyTorch components configured for six classes."""
+import math
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from torch.autograd import Function, gradcheck
-
-
-def swish(x: torch.Tensor, beta: float = 1.0) -> torch.Tensor:
-    return x * torch.sigmoid(beta * x)
+from torch.autograd import gradcheck
 
 
 class Swish(nn.Module):
-    def __init__(self, beta: float = 1.0, learnable: bool = False):
+    def __init__(self, learnable_beta=False):
         super().__init__()
-        if learnable:
-            self.log_beta = nn.Parameter(torch.log(torch.tensor(float(beta))))
-            self._fixed_beta = None
+        if learnable_beta:
+            self.log_beta = nn.Parameter(torch.zeros(()))
+            self.register_buffer("fixed_beta", None)
         else:
             self.register_parameter("log_beta", None)
-            self._fixed_beta = float(beta)
+            self.register_buffer("fixed_beta", torch.ones(()))
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        beta = self._fixed_beta if self.log_beta is None else self.log_beta.exp()
+    def forward(self, x):
+        beta = self.log_beta.exp() if self.log_beta is not None else self.fixed_beta
         return x * torch.sigmoid(beta * x)
 
 
-class HardSwishFn(Function):
+class HardSwishFn(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, x: torch.Tensor) -> torch.Tensor:
+    def forward(ctx, x):
         ctx.save_for_backward(x)
-        return x * torch.clamp((x + 3.0) / 6.0, 0.0, 1.0)
+        return x * F.relu6(x + 3.0) / 6.0
 
     @staticmethod
-    def backward(ctx, grad_out: torch.Tensor):
+    def backward(ctx, grad_output):
         (x,) = ctx.saved_tensors
-        grad = torch.zeros_like(x)
-        mask_mid = (x > -3.0) & (x < 3.0)
-        grad[mask_mid] = x[mask_mid] / 3.0 + 0.5
-        grad[x >= 3.0] = 1.0
-        return grad_out * grad
+        gate = F.relu6(x + 3.0) / 6.0
+        slope = torch.where(
+            (x > -3.0) & (x < 3.0),
+            torch.full_like(x, 1.0 / 6.0),
+            torch.zeros_like(x),
+        )
+        return grad_output * (gate + x * slope)
 
 
 class HardSwish(nn.Module):
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, x):
         return HardSwishFn.apply(x)
 
 
 class ResidualConv(nn.Module):
-    def __init__(self, channels, activation=None, p_drop: float = 0.1,
-                 alpha_init: float = 1e-3):
+    def __init__(self, in_ch=None, activation=None, p_drop=0.1, alpha_init=0.001, *, channels=None):
         super().__init__()
-        self.conv = nn.Conv2d(channels, channels, kernel_size=3, padding=1, bias=False)
-        self.act = activation if activation is not None else nn.ReLU()
-        self.bn = nn.BatchNorm2d(channels)
-        self.drop = nn.Dropout2d(p_drop)
-        self.log_alpha = nn.Parameter(torch.log(torch.tensor(float(alpha_init))))
+        if in_ch is None:
+            in_ch = channels
+        elif channels is not None and channels != in_ch:
+            raise ValueError("in_ch and channels must match when both are provided")
+        if in_ch is None or in_ch <= 0:
+            raise ValueError("in_ch must be a positive integer")
+        if not 0.0 <= p_drop < 1.0:
+            raise ValueError("p_drop must be in [0, 1)")
+        if alpha_init <= 0.0:
+            raise ValueError("alpha_init must be positive")
+        if activation is None or activation == "swish":
+            act = Swish()
+        elif activation == "relu":
+            act = nn.ReLU(inplace=False)
+        elif activation == "hardswish":
+            act = HardSwish()
+        elif isinstance(activation, nn.Module):
+            act = activation
+        else:
+            raise ValueError("activation must be None, 'swish', 'relu', 'hardswish', or an nn.Module")
+        self.block = nn.Sequential(
+            nn.Conv2d(in_ch, in_ch, kernel_size=3, padding=1, bias=False),
+            nn.BatchNorm2d(in_ch),
+            act,
+            nn.Dropout(p_drop),
+        )
+        self.log_alpha = nn.Parameter(torch.tensor(math.log(alpha_init), dtype=torch.float32))
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        h = self.conv(x)
-        h = self.bn(h)
-        h = self.act(h)
-        h = self.drop(h)
-        return x + self.log_alpha.exp() * h
+    def forward(self, x):
+        return x + self.log_alpha.exp() * self.block(x)
 
 
 class SqueezeExcite2d(nn.Module):
-    def __init__(self, channels: int, r: int = 16):
+    def __init__(self, channels, r=16):
         super().__init__()
-        hidden = max(channels // r, 1)
-        self.fc1 = nn.Linear(channels, hidden, bias=False)
-        self.fc2 = nn.Linear(hidden, channels, bias=False)
+        if channels <= 0 or r <= 0:
+            raise ValueError("channels and r must be positive")
+        hidden = max(1, channels // r)
+        self.pool = nn.AdaptiveAvgPool2d(1)
+        self.fc = nn.Sequential(
+            nn.Conv2d(channels, hidden, kernel_size=1),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(hidden, channels, kernel_size=1),
+            nn.Sigmoid(),
+        )
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        b, c, h, w = x.shape
-        s = x.mean(dim=(2, 3))
-        g = self.fc2(F.relu(self.fc1(s)))
-        g = torch.sigmoid(g).view(b, c, 1, 1)
-        return x * g
+    def forward(self, x):
+        return x * self.fc(self.pool(x))
 
 
-class LabelSmoothingCE(nn.Module):
-    def __init__(self, epsilon=0.1):
+class LabelSmoothingCrossEntropy(nn.Module):
+    def __init__(self, eps=0.1, *, epsilon=None):
         super().__init__()
-        if not 0.0 <= epsilon <= 0.2:
-            raise ValueError("epsilon must be between 0 and 0.2")
-        self.epsilon = float(epsilon)
+        if epsilon is not None:
+            eps = epsilon
+        if not 0.0 <= eps <= 0.2:
+            raise ValueError("eps must be in [0, 0.2]")
+        self.eps = float(eps)
 
-    def forward(self, logits, targets):
+    def forward(self, logits, target):
         log_probs = F.log_softmax(logits, dim=1)
-        nll_loss = -log_probs.gather(1, targets.unsqueeze(1)).squeeze(1)
-        smooth_loss = -log_probs.mean(dim=1)
-        return ((1.0 - self.epsilon) * nll_loss +
-                self.epsilon * smooth_loss).mean()
+        target = target.long().view(-1)
+        nll = -log_probs.gather(dim=1, index=target.unsqueeze(1)).squeeze(1)
+        smooth = -log_probs.mean(dim=1)
+        return ((1.0 - self.eps) * nll + self.eps * smooth).mean()
 
 
 class FocalLossMulticlass(nn.Module):
-    def __init__(self, alpha=1.0, gamma=2.0):
+    def __init__(self, alpha=None, gamma=2.0):
         super().__init__()
-        self.alpha = float(alpha)
+        if gamma < 0:
+            raise ValueError("gamma must be non-negative")
         self.gamma = float(gamma)
+        if alpha is None:
+            self.register_buffer("alpha", None)
+        else:
+            alpha_tensor = torch.as_tensor(alpha, dtype=torch.float32)
+            if torch.any((alpha_tensor < 0) | (alpha_tensor > 1)):
+                raise ValueError("alpha values must be in [0, 1]")
+            self.register_buffer("alpha", alpha_tensor)
 
-    def forward(self, logits, targets):
-        log_probs = F.log_softmax(logits, dim=1)
-        log_pt = log_probs.gather(1, targets.unsqueeze(1)).squeeze(1)
-        pt = log_pt.exp()
-        return (-self.alpha * (1.0 - pt).pow(self.gamma) * log_pt).mean()
+    def forward(self, logits, target):
+        target = target.long().view(-1)
+        num_classes = logits.shape[1]
+        target_one_hot = F.one_hot(target, num_classes=num_classes).to(dtype=logits.dtype)
+        bce = F.binary_cross_entropy_with_logits(logits, target_one_hot, reduction="none")
+        probabilities = torch.sigmoid(logits)
+        p_t = probabilities * target_one_hot + (1.0 - probabilities) * (1.0 - target_one_hot)
+        loss = ((1.0 - p_t).clamp_min(0.0) ** self.gamma) * bce
+        if self.alpha is not None:
+            alpha = self.alpha.to(device=logits.device, dtype=logits.dtype)
+            if alpha.ndim == 0:
+                alpha_t = alpha * target_one_hot + (1.0 - alpha) * (1.0 - target_one_hot)
+            elif alpha.numel() == num_classes:
+                alpha = alpha.reshape(1, num_classes)
+                alpha_t = alpha * target_one_hot + (1.0 - alpha) * (1.0 - target_one_hot)
+            else:
+                raise ValueError("alpha must be a scalar or have one value per class")
+            loss = loss * alpha_t
+        return loss.sum(dim=1).mean()
 
 
-class MulticlassAccuracy:
-    def __init__(self):
-        self.correct, self.total = 0, 0
+class MacroF1Meter:
+    def __init__(self, C=6, *, num_classes=None):
+        if num_classes is not None:
+            C = num_classes
+        if C <= 0:
+            raise ValueError("C must be positive")
+        self.C = int(C)
+        self.cm = torch.zeros(self.C, self.C, dtype=torch.long)
 
     @torch.no_grad()
-    def update(self, logits, y_true):
-        pred = logits.argmax(dim=1).view(-1)
-        y = y_true.view(-1).long()
-        self.correct += int((pred == y).sum())
-        self.total += int(y.numel())
+    def update(self, logits, target):
+        pred = logits.argmax(dim=1).reshape(-1).cpu()
+        target = target.reshape(-1).long().cpu()
+        if pred.numel() != target.numel():
+            raise ValueError("logits and target batch sizes do not match")
+        if torch.any((target < 0) | (target >= self.C)):
+            raise ValueError("target contains a class index outside [0, C-1]")
+        indices = target * self.C + pred
+        self.cm += torch.bincount(indices, minlength=self.C * self.C).reshape(self.C, self.C)
 
     def compute(self):
-        return self.correct / max(self.total, 1)
+        cm = self.cm.float()
+        true_positive = cm.diag()
+        f1 = 2.0 * true_positive / (cm.sum(dim=0) + cm.sum(dim=1)).clamp_min(1.0)
+        return float(f1.mean().item())
 
     def reset(self):
-        self.correct, self.total = 0, 0
+        self.cm.zero_()
 
 
-class MulticlassF1Meter:
-    def __init__(self, num_classes: int = 6):
-        self.C = int(num_classes)
-        self.tp = torch.zeros(self.C, dtype=torch.long)
-        self.fp = torch.zeros(self.C, dtype=torch.long)
-        self.fn = torch.zeros(self.C, dtype=torch.long)
-
-    @torch.no_grad()
-    def update(self, logits, y_true):
-        pred = logits.argmax(dim=1).view(-1).cpu()
-        y = y_true.view(-1).long().cpu()
-        for c in range(self.C):
-            self.tp[c] += ((pred == c) & (y == c)).sum()
-            self.fp[c] += ((pred == c) & (y != c)).sum()
-            self.fn[c] += ((pred != c) & (y == c)).sum()
-
-    def compute(self):
-        tp, fp, fn = self.tp.float(), self.fp.float(), self.fn.float()
-        precision = tp / torch.clamp_min(tp + fp, 1)
-        recall = tp / torch.clamp_min(tp + fn, 1)
-        f1 = 2 * precision * recall / torch.clamp_min(precision + recall, 1e-12)
-        return float(f1.mean())
-
-    def reset(self):
-        self.tp.zero_()
-        self.fp.zero_()
-        self.fn.zero_()
+class MulticlassF1Meter(MacroF1Meter):
+    def __init__(self, num_classes=6):
+        super().__init__(C=num_classes)
 
 
 class TopKAccuracy:
-    def __init__(self, k=5):
-        self.k, self.correct, self.total = k, 0, 0
+    def __init__(self, k=1):
+        if k <= 0:
+            raise ValueError("k must be positive")
+        self.k = int(k)
+        self.correct = 0
+        self.total = 0
 
     @torch.no_grad()
-    def update(self, logits, targets):
+    def update(self, logits, target):
+        if self.k > logits.shape[1]:
+            raise ValueError("k cannot exceed the number of classes")
+        target = target.reshape(-1)
         predictions = logits.topk(self.k, dim=1).indices
-        self.correct += int((predictions == targets.unsqueeze(1)).any(dim=1).sum())
-        self.total += targets.numel()
+        self.correct += int(predictions.eq(target.unsqueeze(1)).any(dim=1).sum().item())
+        self.total += int(target.numel())
 
     def compute(self):
         return self.correct / max(self.total, 1)
 
     def reset(self):
-        self.correct, self.total = 0, 0
+        self.correct = 0
+        self.total = 0
 
 
 def run_gradchecks():
     torch.manual_seed(42)
     x = torch.randn(4, 4, dtype=torch.double, requires_grad=True) * 0.5
-    ok_swish = gradcheck(lambda z: swish(z, beta=1.3), (x,), eps=1e-6, atol=1e-4)
-    x2 = torch.empty(4, 4, dtype=torch.double).uniform_(-2.5, 2.5)
-    x2.requires_grad_(True)
+    fixed_swish = Swish(learnable_beta=False).double()
+    learnable_swish = Swish(learnable_beta=True).double()
+    ok_swish = gradcheck(fixed_swish, (x,), eps=1e-6, atol=1e-4)
+    ok_learnable_swish = gradcheck(learnable_swish, (x,), eps=1e-6, atol=1e-4)
+    x2 = torch.empty(4, 4, dtype=torch.double).uniform_(-2.5, 2.5).requires_grad_(True)
     ok_hardswish = gradcheck(HardSwishFn.apply, (x2,), eps=1e-6, atol=1e-4)
-    return ok_swish, ok_hardswish
+    return ok_swish and ok_learnable_swish, ok_hardswish
