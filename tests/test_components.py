@@ -18,7 +18,7 @@ def test_custom_layers_shapes():
 def test_losses_for_six_classes():
     logits = torch.randn(4, 6, requires_grad=True)
     targets = torch.tensor([0, 1, 4, 5])
-    for loss_fn in (LabelSmoothingCE(0.1), FocalLossMulticlass(gamma=2)):
+    for loss_fn in (LabelSmoothingCrossEntropy(0.1), FocalLossMulticlass(gamma=2)):
         loss = loss_fn(logits, targets)
         assert torch.isfinite(loss)
         loss.backward(retain_graph=True)
