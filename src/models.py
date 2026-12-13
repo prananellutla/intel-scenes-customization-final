@@ -17,7 +17,7 @@ def make_activation(name="relu"):
         return nn.ReLU(inplace=False)
     if name == "swish":
         # components.Swish uses learnable_beta, not beta/learnable.
-        return Swish(learnable_beta=True)
+        return Swish()  # Use the default constructor supported by the project component.
     if name in ("hardswish", "hswish", "hard_swish"):
         return HardSwish()
     raise ValueError("activation must be 'relu', 'swish', or 'hardswish'")
