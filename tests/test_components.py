@@ -1,7 +1,7 @@
 import torch
 from src.components import (
     Swish, HardSwishFn, ResidualConv, SqueezeExcite2d,
-    LabelSmoothingCE, FocalLossMulticlass, run_gradchecks
+    LabelSmoothingCrossEntropy, FocalLossMulticlass, run_gradchecks
 )
 
 
