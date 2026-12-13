@@ -1,4 +1,4 @@
-"""Custom PyTorch components reused from Week 7 and configured for six classes."""
+"""Custom PyTorch components configured for six classes."""
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -10,7 +10,6 @@ def swish(x: torch.Tensor, beta: float = 1.0) -> torch.Tensor:
 
 
 class Swish(nn.Module):
-    # Week 7 implementation retained: fixed or learnable beta.
     def __init__(self, beta: float = 1.0, learnable: bool = False):
         super().__init__()
         if learnable:
@@ -26,7 +25,6 @@ class Swish(nn.Module):
 
 
 class HardSwishFn(Function):
-    # Week 7 custom autograd implementation retained.
     @staticmethod
     def forward(ctx, x: torch.Tensor) -> torch.Tensor:
         ctx.save_for_backward(x)
@@ -48,7 +46,6 @@ class HardSwish(nn.Module):
 
 
 class ResidualConv(nn.Module):
-    # Week 7 residual branch; channel-preserving and compatible with feature maps.
     def __init__(self, channels, activation=None, p_drop: float = 0.1,
                  alpha_init: float = 1e-3):
         super().__init__()
@@ -67,7 +64,6 @@ class ResidualConv(nn.Module):
 
 
 class SqueezeExcite2d(nn.Module):
-    # Week 7 channel-attention implementation retained.
     def __init__(self, channels: int, r: int = 16):
         super().__init__()
         hidden = max(channels // r, 1)
@@ -83,7 +79,6 @@ class SqueezeExcite2d(nn.Module):
 
 
 class LabelSmoothingCE(nn.Module):
-    # Week 7 log-softmax implementation retained.
     def __init__(self, epsilon=0.1):
         super().__init__()
         if not 0.0 <= epsilon <= 0.2:
@@ -99,7 +94,6 @@ class LabelSmoothingCE(nn.Module):
 
 
 class FocalLossMulticlass(nn.Module):
-    # Week 7 multiclass focal loss retained.
     def __init__(self, alpha=1.0, gamma=2.0):
         super().__init__()
         self.alpha = float(alpha)
@@ -113,7 +107,6 @@ class FocalLossMulticlass(nn.Module):
 
 
 class MulticlassAccuracy:
-    """Week 7 streaming top-1 accuracy."""
     def __init__(self):
         self.correct, self.total = 0, 0
 
@@ -132,7 +125,6 @@ class MulticlassAccuracy:
 
 
 class MulticlassF1Meter:
-    """Week 7 streaming macro-F1; set num_classes=6 for Intel."""
     def __init__(self, num_classes: int = 6):
         self.C = int(num_classes)
         self.tp = torch.zeros(self.C, dtype=torch.long)
@@ -162,7 +154,6 @@ class MulticlassF1Meter:
 
 
 class TopKAccuracy:
-    """Week 7 streaming top-k accuracy. Use k=1 or k=5 for six classes."""
     def __init__(self, k=5):
         self.k, self.correct, self.total = k, 0, 0
 

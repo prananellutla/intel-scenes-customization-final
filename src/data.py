@@ -1,4 +1,4 @@
-"""Intel Image Classification data pipeline (Week 8 dataset-specific adaptation)."""
+"""Intel Image Classification data pipeline"""
 from pathlib import Path
 import random
 import numpy as np
@@ -60,7 +60,7 @@ def build_dataloaders(data_dir="data", batch_size=BATCH_SIZE, num_workers=2, see
     ])
 
     # Two train dataset views share the same ordered samples, allowing augmentation
-    # to be switched on/off without changing the train/validation indices.
+    
     base_train = datasets.ImageFolder(train_dir, transform=train_transform)
     aug_train = datasets.ImageFolder(train_dir, transform=augmented_transform)
     test_dataset = datasets.ImageFolder(test_dir, transform=eval_transform)
