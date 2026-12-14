@@ -32,7 +32,7 @@ data/seg_test/<class>/*.jpg
 
 ## Accessing the Notebook (Use this notebook to run all the commands)
 
-The project notebook is available as `Project8_Nellutla_Prana.ipynb`.
+The project notebook is available as [`Project8_Nellutla_Prana.ipynb`](https://github.com/prananellutla/intel-scenes-customization-final/blob/main/artifacts/notebook_files/Project8_Nellutla_Prana.ipynb.)")
 
 1. Open the GitHub repository.
 2. Copy the repository URL.
