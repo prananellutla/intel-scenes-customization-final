@@ -91,7 +91,7 @@ _Note:Dataset and model checkpoints are not stored here because of their size. T
 
 - **GitHub Repository:** [[Add repository URL]](https://github.com/prananellutla/intel-scenes-customization-final)
 - **Submission Tag:** `v1.0-submission`
-- **Commit Hash:** [Add final commit hash]
+- **Commit Hash:** 4fae3e47a8a1fd0d9111302677ff45d017ed4a7f
 - **Final Report:** [report.md](report.md)
 
 See `report.md` for the detailed methodology, ablation discussion, class-wise performance, error analysis and practical recommendations.
