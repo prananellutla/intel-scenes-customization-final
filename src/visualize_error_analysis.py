@@ -1,7 +1,7 @@
 """Generate six-model visualizations and fine-tuned ResNet18 error analysis.
 
-Run from the repository root after training/evaluation artifacts exist:
-    python visualize_error_analysis.py --data_dir data
+Import from the repository root as:
+    from src.visualize_error_analysis import generate_visualizations_and_error_analysis
 
 Expected inputs:
     artifacts/checkpoints/<experiment>.pth
@@ -34,8 +34,14 @@ from sklearn.metrics import (
     precision_recall_fscore_support,
 )
 
-from src.data import build_dataloaders
-from src.models import build_model, count_parameters
+# Package-relative imports, matching the other modules in src/.
+from .data import (
+    build_dataloaders,
+    IMAGENET_MEAN,
+    IMAGENET_STD,
+    IMAGE_SIZE,
+)
+from .models import build_model, count_parameters
 
 
 EXPERIMENTS = {
@@ -70,11 +76,6 @@ def get_test_file_paths(data_dir: Path, class_names: list[str]) -> list[str]:
     """Return ImageFolder ordering, matching the non-shuffled test DataLoader."""
     from torchvision.datasets import ImageFolder
     from torchvision import transforms
-    try:
-        from src.data import IMAGENET_MEAN, IMAGENET_STD, IMAGE_SIZE
-    except ModuleNotFoundError:
-        from data import IMAGENET_MEAN, IMAGENET_STD, IMAGE_SIZE
-
     test_ds = ImageFolder(
         data_dir / "seg_test",
         transform=transforms.Compose([
